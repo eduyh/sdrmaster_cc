@@ -1,0 +1,20 @@
+# SwiftPM / build artifacts
+.build/
+build/
+.swiftpm/
+DerivedData/
+
+# macOS / Xcode metadata
+.DS_Store
+*.xcuserstate
+xcuserdata/
+
+# Captured RF / media / subtitle outputs
+*.ts
+*.mp4
+*.m4a
+*.wav
+*.srt
+*.iq
+*.raw
+*.png
