@@ -62,6 +62,10 @@ struct SDRMasterApp: App {
                 dataEngine.onDeviceReleased = { idx in
                     engine.releaseDataDevice(index: idx)
                 }
+                let de = dataEngine
+                engine.onSettingsApplied = { s in
+                    de.applyLiveSettings(s)
+                }
                 DispatchQueue.main.async {
                     NSApp.windows.forEach { $0.titleVisibility = .hidden }
                 }

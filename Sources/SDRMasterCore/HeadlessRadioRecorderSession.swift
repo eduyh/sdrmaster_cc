@@ -133,7 +133,7 @@ public final class HeadlessRadioRecorderSession {
         return info
     }
 
-    public func start(outputDirectory: URL, settings: ReceiverSettings) throws {
+    public func start(outputDirectory: URL, settings: ReceiverSettings, deviceKey: String = "") throws {
         let snap = currentInfo()
         let rc = rtlsdr_src_open(sdrSource, Int32(deviceIndex))
         guard rc == 0 else {
@@ -144,12 +144,13 @@ public final class HeadlessRadioRecorderSession {
             )
         }
 
-        if settings.autoGain {
+        let rf = settings.rfProfile(forKey: deviceKey)
+        if rf.autoGain {
             rtlsdr_src_set_gain_auto(sdrSource, true)
         } else {
-            rtlsdr_src_set_gain_tenth_db(sdrSource, Int32(settings.manualGainTenthDb))
+            rtlsdr_src_set_gain_tenth_db(sdrSource, Int32(rf.manualGainTenthDb))
         }
-        rtlsdr_src_set_ppm(sdrSource, Int32(settings.ppmCorrection))
+        rtlsdr_src_set_ppm(sdrSource, Int32(rf.ppmCorrection))
         if settings.biasTeeEnabled {
             rtlsdr_src_set_bias_tee(sdrSource, true)
         }

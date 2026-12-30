@@ -338,7 +338,29 @@ struct ContentView: View {
             muteHelp: "ミュート切替 (⌘M)",
             onToggleMute: {
                 ui.isMuted.toggle()
-            }
+            },
+            rfControl: {
+                let targetKey = !engine.activeDeviceKey.isEmpty
+                    ? engine.activeDeviceKey
+                    : (!engine.settings.selectedDeviceKey.isEmpty
+                        ? engine.settings.selectedDeviceKey
+                        : (engine.devices.first?.selectionKey ?? ""))
+                let label = !engine.activeDeviceLabel.isEmpty
+                    ? engine.activeDeviceLabel
+                    : (engine.devices.first(where: { $0.selectionKey == targetKey })?.displayLabel ?? "未接続")
+                let refHz = engine.currentChannel.map {
+                    UInt32((ChannelEntry(uhfChannel: $0).frequencyMHz * 1_000_000.0).rounded())
+                } ?? 500_000_000
+                return TopBarRfControl(
+                    deviceKey: targetKey,
+                    deviceLabel: label,
+                    refFreqHz: refHz,
+                    isRunning: engine.isReceiving,
+                    effectiveGainTenthDb: engine.activeEffectiveGainTenthDb,
+                    profile: engine.settings.rfProfile(forKey: targetKey),
+                    onUpdateProfile: { engine.updateRfProfile($0, forKey: targetKey) }
+                )
+            }()
         )
     }
 

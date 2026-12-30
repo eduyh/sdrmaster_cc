@@ -41,6 +41,7 @@ uint32_t rtlsdr_src_uhf_channel_freq_hz(int uhf_ch);
 
 int rtlsdr_src_set_gain_auto(RtlSdrSource *src, bool auto_gain);
 int rtlsdr_src_set_gain_tenth_db(RtlSdrSource *src, int gain_tenth_db);
+int rtlsdr_src_get_effective_gain_tenth_db(RtlSdrSource *src);
 int rtlsdr_src_get_gains(RtlSdrSource *src, int *out_gains_tenth_db, int max_gains);
 int rtlsdr_src_set_ppm(RtlSdrSource *src, int ppm);
 int rtlsdr_src_get_tuner_type(RtlSdrSource *src);

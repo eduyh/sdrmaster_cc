@@ -20,8 +20,11 @@ public final class DataDecoderEngine: ObservableObject {
     @Published public var isRunning: Bool = false
     @Published public var statusMessage: String = "待機中"
     @Published public var activeDeviceIndex: Int? = nil
+    @Published public var activeDeviceKey: String = ""
     @Published public var activeDeviceLabel: String = ""
     @Published public var activeDeviceIsBlogV4: Bool = false
+    @Published public var activeEffectiveGainTenthDb: Int? = nil
+    @Published public var activeTunerMaxGainTenthDb: Int = 496
 
     // Shared telemetry
     @Published public var signalDbfs: Float = -90
@@ -42,6 +45,7 @@ public final class DataDecoderEngine: ObservableObject {
         case .meteor: return meteorFreqHz
         case .wefax: return wefaxFreqHz > 1900 ? wefaxFreqHz - 1900 : wefaxFreqHz
         case .navtex: return navtexFreqHz > 1700 ? navtexFreqHz - 1700 : navtexFreqHz
+        case .ft8: return ft8FreqHz
         case .sstv: return sstvFreqHz
         case .wspr: return wsprFreqHz
         case .rtty: return rttyFreqHz
@@ -62,6 +66,7 @@ public final class DataDecoderEngine: ObservableObject {
         case .meteor: return meteorFreqHz
         case .wefax: return wefaxFreqHz
         case .navtex: return navtexFreqHz
+        case .ft8: return ft8FreqHz
         case .sstv: return sstvFreqHz
         case .wspr: return wsprFreqHz
         case .rtty: return rttyFreqHz
@@ -74,6 +79,7 @@ public final class DataDecoderEngine: ObservableObject {
         switch selectedMode {
         case .adsb: return 2_000_000
         case .vdl2: return 210_000
+        case .ft8: return ft8RfSpanHz
         case .wefax, .navtex, .wspr, .rtty: return 24_000
         case .sstv: return sstvRxMod == .nfm ? 50_000 : 24_000
         default: return 256_000
@@ -93,6 +99,7 @@ public final class DataDecoderEngine: ObservableObject {
     @Published public var navtexJapanese: Bool = true
     @Published public var navtexInvert: Bool = false
     @Published public var ft8FreqHz: UInt32 = 430_510_000
+    @Published public var ft8RfSpanHz: Float = 50_000
     @Published public var cwBands: [CwBandPreset] = CwBandStore.load()
     @Published public var cwFreqHz: UInt32 = 433_000_000
     @Published public var cwStepHz: UInt32 = 20_000
@@ -296,7 +303,7 @@ public final class DataDecoderEngine: ObservableObject {
     /// Hook for forwarding 48 kHz monitor audio (WEFAX / NAVTEX / APRS / CW / FT8)
     public var onAudioSamples: ((UnsafePointer<Float>, Int) -> Void)?
     /// Device coordination hooks provided by ReceiverEngine
-    public var requestDevice: ((Bool) -> (index: Int, label: String, isBlogV4: Bool, settings: ReceiverSettings)?)?
+    public var requestDevice: ((Bool) -> (index: Int, key: String, label: String, isBlogV4: Bool, settings: ReceiverSettings)?)?
     public var onDeviceReleased: ((Int) -> Void)?
 
     // Native handles
@@ -372,6 +379,10 @@ public final class DataDecoderEngine: ObservableObject {
     private var utilWfPixels: [UInt8] = []
     private var dataWfPixels: [UInt8] = []
     private var activeLoOffsetHz: Int64 = 0
+    private var appliedAutoGain: Bool? = nil
+    private var appliedManualGain: Int? = nil
+    private var appliedPpm: Int? = nil
+    private var appliedBiasTee: Bool? = nil
 
     private var utilScanQueue: [(label: String, freqHz: UInt32, mod: CwRxMode)] = []
     private var utilScanIndex: Int = 0
@@ -1360,7 +1371,7 @@ public final class DataDecoderEngine: ObservableObject {
     public func start(mode: DataMode? = nil) {
         if let m = mode { selectedMode = m }
         stop()
-        if selectedMode.section == .data || selectedMode == .aprs || selectedMode == .dprs {
+        if selectedMode.section == .data || selectedMode == .aprs || selectedMode == .dprs || selectedMode == .ft8 {
             dataWfPixels = Array(repeating: 0, count: cwWfWidth * cwWfHeight * 3)
             dataWaterfallImage = nil
             spectrum = Array(repeating: -90, count: 256)
@@ -1380,17 +1391,19 @@ public final class DataDecoderEngine: ObservableObject {
         }
 
         activeDeviceIndex = grant.index
+        activeDeviceKey = grant.key
         activeDeviceLabel = grant.label
         activeDeviceIsBlogV4 = rtlsdr_src_is_blog_v4(sdrSource)
 
         let settings = grant.settings
+        let rf = settings.rfProfile(forKey: grant.key)
         activeLoOffsetHz = Int64(settings.radioUpconverterOffsetHz)
-        if settings.autoGain {
+        if rf.autoGain {
             rtlsdr_src_set_gain_auto(sdrSource, true)
         } else {
-            rtlsdr_src_set_gain_tenth_db(sdrSource, Int32(settings.manualGainTenthDb))
+            rtlsdr_src_set_gain_tenth_db(sdrSource, Int32(rf.manualGainTenthDb))
         }
-        rtlsdr_src_set_ppm(sdrSource, Int32(settings.ppmCorrection))
+        rtlsdr_src_set_ppm(sdrSource, Int32(rf.ppmCorrection))
         if settings.biasTeeEnabled {
             rtlsdr_src_set_bias_tee(sdrSource, true)
         }
@@ -1415,6 +1428,19 @@ public final class DataDecoderEngine: ObservableObject {
             stop()
             return
         }
+
+        appliedAutoGain = rf.autoGain
+        appliedManualGain = rf.manualGainTenthDb
+        appliedPpm = rf.ppmCorrection
+        appliedBiasTee = settings.biasTeeEnabled
+        var gains = [Int32](repeating: 0, count: 64)
+        let gCount = Int(rtlsdr_src_get_gains(sdrSource, &gains, 64))
+        if gCount > 0, let mx = gains.prefix(gCount).max(), mx > 0 {
+            activeTunerMaxGainTenthDb = Int(mx)
+        } else {
+            activeTunerMaxGainTenthDb = 496
+        }
+        refreshEffectiveGain()
 
         let ptr = Unmanaged.passUnretained(bridge).toOpaque()
         rtlsdr_src_start(sdrSource, { buf, len, ud in
@@ -1569,14 +1595,11 @@ public final class DataDecoderEngine: ObservableObject {
             let needsDirect = !activeDeviceIsBlogV4 && (target < 22_000_000) && (loOffset == 0)
             let directMode = needsDirect ? settings.radioDirectSamplingMode : 0
             rtlsdr_src_set_direct_sampling(sdrSource, Int32(directMode))
-            // RTL2832U 28.8 MHz direct sampling aliases 14.4–28.8 MHz with inverted spectrum (USB <-> LSB)
-            let nyquistInverted = needsDirect && directMode != 0 && target >= 14_400_000 && target < 28_800_000
-            let ifHz: Double = nyquistInverted ? -250_000.0 : 250_000.0
-            let mod: RadioModulation = nyquistInverted ? RADIO_MOD_LSB : RADIO_MOD_USB
+            let ifHz: Double = 250_000.0
             radio_demod_reset(usbDemod)
             radio_demod_set_squelch(usbDemod, -120.0)
             radio_demod_set_linear_agc(usbDemod, true)
-            radio_demod_configure(usbDemod, 2_048_000.0, ifHz, mod, false, 3000.0)
+            radio_demod_configure(usbDemod, 2_048_000.0, ifHz, RADIO_MOD_USB, false, 3000.0)
             ft8_demod_reset(ft8Demod)
             let tuneHz = UInt32(max(100_000, Int64(target) + Int64(loOffset) - Int64(ifHz)))
             return rtlsdr_src_tune_freq(sdrSource, tuneHz) == 0
@@ -1636,13 +1659,11 @@ public final class DataDecoderEngine: ObservableObject {
             let needsDirect = !activeDeviceIsBlogV4 && (target < 22_000_000) && (loOffset == 0)
             let directMode = needsDirect ? settings.radioDirectSamplingMode : 0
             rtlsdr_src_set_direct_sampling(sdrSource, Int32(directMode))
-            let nyquistInverted = needsDirect && directMode != 0 && target >= 14_400_000 && target < 28_800_000
-            let ifHz: Double = nyquistInverted ? -250_000.0 : 250_000.0
-            let mod: RadioModulation = nyquistInverted ? RADIO_MOD_LSB : RADIO_MOD_USB
+            let ifHz: Double = 250_000.0
             radio_demod_reset(usbDemod)
             radio_demod_set_squelch(usbDemod, -120.0)
             radio_demod_set_linear_agc(usbDemod, true)
-            radio_demod_configure(usbDemod, 2_048_000.0, ifHz, mod, false, 3_000.0)
+            radio_demod_configure(usbDemod, 2_048_000.0, ifHz, RADIO_MOD_USB, false, 3_000.0)
             wspr_demod_reset(wsprDemod)
             let tuneHz = UInt32(max(100_000, Int64(target) + Int64(loOffset) - Int64(ifHz)))
             return rtlsdr_src_tune_freq(sdrSource, tuneHz) == 0
@@ -1652,13 +1673,11 @@ public final class DataDecoderEngine: ObservableObject {
             let needsDirect = !activeDeviceIsBlogV4 && (target < 22_000_000) && (loOffset == 0)
             let directMode = needsDirect ? settings.radioDirectSamplingMode : 0
             rtlsdr_src_set_direct_sampling(sdrSource, Int32(directMode))
-            let nyquistInverted = needsDirect && directMode != 0 && target >= 14_400_000 && target < 28_800_000
-            let ifHz: Double = nyquistInverted ? -250_000.0 : 250_000.0
-            let mod: RadioModulation = nyquistInverted ? RADIO_MOD_LSB : RADIO_MOD_USB
+            let ifHz: Double = 250_000.0
             radio_demod_reset(usbDemod)
             radio_demod_set_squelch(usbDemod, -120.0)
             radio_demod_set_linear_agc(usbDemod, true)
-            radio_demod_configure(usbDemod, 2_048_000.0, ifHz, mod, false, 3_000.0)
+            radio_demod_configure(usbDemod, 2_048_000.0, ifHz, RADIO_MOD_USB, false, 3_000.0)
             rtty_psk_demod_configure(rttyPskDemod, Int32(rttySubMode.rawValue), rttyCenterHz, rttyBaud, rttyShiftHz, rttyInvert, rttyUsos, pskAfc)
             let tuneHz = UInt32(max(100_000, Int64(target) + Int64(loOffset) - Int64(ifHz)))
             return rtlsdr_src_tune_freq(sdrSource, tuneHz) == 0
@@ -1716,8 +1735,15 @@ public final class DataDecoderEngine: ObservableObject {
         let releasedIdx = activeDeviceIndex
         rtlsdr_src_close(sdrSource)
         activeDeviceIndex = nil
+        activeDeviceKey = ""
         activeDeviceLabel = ""
         activeDeviceIsBlogV4 = false
+        activeEffectiveGainTenthDb = nil
+        activeTunerMaxGainTenthDb = 496
+        appliedAutoGain = nil
+        appliedManualGain = nil
+        appliedPpm = nil
+        appliedBiasTee = nil
         isRunning = false
         if let releasedIdx {
             onDeviceReleased?(releasedIdx)
@@ -1907,15 +1933,31 @@ public final class DataDecoderEngine: ObservableObject {
         guard isRunning && selectedMode == .ft8 else { return }
         let prevHF = !activeDeviceIsBlogV4 && prev < 22_000_000 && activeLoOffsetHz == 0
         let nextHF = !activeDeviceIsBlogV4 && next < 22_000_000 && activeLoOffsetHz == 0
-        let prevNyq = prevHF && prev >= 14_400_000
-        let nextNyq = nextHF && next >= 14_400_000
-        if prevHF != nextHF || prevNyq != nextNyq {
+        if prevHF != nextHF {
             start(mode: .ft8)
             return
         }
-        let ifHz: Int64 = nextNyq ? -250_000 : 250_000
-        let tuneHz = UInt32(max(100_000, Int64(next) + activeLoOffsetHz - ifHz))
+        let tuneHz = UInt32(max(100_000, Int64(next) + activeLoOffsetHz - 250_000))
         _ = rtlsdr_src_tune_freq(sdrSource, tuneHz)
+        radio_demod_clear_spectrum(usbDemod)
+    }
+
+    private func refreshEffectiveGain() {
+        let g = Int(rtlsdr_src_get_effective_gain_tenth_db(sdrSource))
+        activeEffectiveGainTenthDb = g >= 0 ? g : nil
+    }
+
+    public func applyLivePpm(_ ppm: Int) {
+        guard isRunning else { return }
+        rtlsdr_src_set_ppm(sdrSource, Int32(ppm))
+        appliedPpm = ppm
+        radio_demod_clear_spectrum(usbDemod)
+    }
+
+    public func updateFt8RfSpan(_ spanHz: Float) {
+        ft8RfSpanHz = spanHz
+        dataWfPixels = Array(repeating: 0, count: cwWfWidth * cwWfHeight * 3)
+        dataWaterfallImage = nil
     }
 
     public func applyLiveGain(auto: Bool, tenthDb: Int) {
@@ -1924,6 +1966,48 @@ public final class DataDecoderEngine: ObservableObject {
             rtlsdr_src_set_gain_auto(sdrSource, true)
         } else {
             rtlsdr_src_set_gain_tenth_db(sdrSource, Int32(tenthDb))
+        }
+        appliedAutoGain = auto
+        appliedManualGain = tenthDb
+        refreshEffectiveGain()
+    }
+
+    public var currentRefFreqHz: UInt32 {
+        switch selectedMode {
+        case .adsb: return 1_090_000_000
+        case .ais: return 162_000_000
+        case .acars: return acarsRegion.displayCenterHz
+        case .vdl2: return vdl2Region.displayCenterHz
+        case .aprs: return aprsFreqHz
+        case .dprs: return dprsFreqHz
+        case .sonde: return sondeFreqHz
+        case .meteor: return meteorFreqHz
+        case .wefax: return wefaxFreqHz
+        case .navtex: return navtexFreqHz
+        case .ft8: return ft8FreqHz
+        case .cw: return cwFreqHz
+        case .sstv: return sstvFreqHz
+        case .wspr: return wsprFreqHz
+        case .rtty: return rttyFreqHz
+        case .ism: return ismFreqHz
+        case .scanner: return panoCurrentHopHz
+        default: return currentUtilFreqHz
+        }
+    }
+
+    public func applyLiveSettings(_ settings: ReceiverSettings) {
+        guard isRunning else { return }
+        let rf = settings.rfProfile(forKey: activeDeviceKey)
+        if appliedAutoGain != rf.autoGain ||
+            (!rf.autoGain && appliedManualGain != rf.manualGainTenthDb) {
+            applyLiveGain(auto: rf.autoGain, tenthDb: rf.manualGainTenthDb)
+        }
+        if appliedPpm != rf.ppmCorrection {
+            applyLivePpm(rf.ppmCorrection)
+        }
+        if appliedBiasTee != settings.biasTeeEnabled {
+            rtlsdr_src_set_bias_tee(sdrSource, settings.biasTeeEnabled)
+            appliedBiasTee = settings.biasTeeEnabled
         }
     }
 
@@ -2861,8 +2945,13 @@ public final class DataDecoderEngine: ObservableObject {
             radio_demod_get_status(usbDemod, &rst)
             signalDbfs = rst.signal_dbfs
             snrDb = rst.snr_db
-            radio_demod_get_spectrum(usbDemod, &bins, 256)
-            spectrum = bins
+            if rfDisplayMode != .off {
+                radio_demod_get_spectrum_span(usbDemod, &bins, 256, ft8RfSpanHz)
+                spectrum = bins
+                if rfDisplayMode.showsWaterfall {
+                    pushDataWaterfallRow(bins)
+                }
+            }
             var fst = Ft8Status()
             ft8_demod_get_status(ft8Demod, &fst)
             var fm = Ft8StatusModel()

@@ -127,7 +127,8 @@ public final class HeadlessRecorderSession {
 
     public func start(
         outputDirectory: URL,
-        settings: ReceiverSettings
+        settings: ReceiverSettings,
+        deviceKey: String = ""
     ) throws {
         self.outputDirectory = outputDirectory
         self.exportSrt = settings.exportSubtitleSrt
@@ -141,12 +142,13 @@ public final class HeadlessRecorderSession {
             )
         }
 
-        if settings.autoGain {
+        let rf = settings.rfProfile(forKey: deviceKey)
+        if rf.autoGain {
             rtlsdr_src_set_gain_auto(sdrSource, true)
         } else {
-            rtlsdr_src_set_gain_tenth_db(sdrSource, Int32(settings.manualGainTenthDb))
+            rtlsdr_src_set_gain_tenth_db(sdrSource, Int32(rf.manualGainTenthDb))
         }
-        rtlsdr_src_set_ppm(sdrSource, Int32(settings.ppmCorrection))
+        rtlsdr_src_set_ppm(sdrSource, Int32(rf.ppmCorrection))
         rtlsdr_src_set_direct_sampling(sdrSource, 0)
         if settings.biasTeeEnabled {
             rtlsdr_src_set_bias_tee(sdrSource, true)

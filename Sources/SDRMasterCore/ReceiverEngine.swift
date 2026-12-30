@@ -52,8 +52,10 @@ public final class ReceiverEngine: ObservableObject {
     @Published public var devices: [SdrDeviceInfo] = []
     @Published public var supportedGainsTenthDb: [Int] = []
     @Published public var activeDeviceIndex: Int? = nil
+    @Published public var activeDeviceKey: String = ""
     @Published public var activeDeviceLabel: String = ""
     @Published public var activeDeviceIsBlogV4: Bool = false
+    @Published public var activeEffectiveGainTenthDb: Int? = nil
     @Published public var channels: [ChannelEntry] = ChannelStore.load()
     @Published public var settings: ReceiverSettings = ReceiverSettings.load()
 
@@ -121,6 +123,8 @@ public final class ReceiverEngine: ObservableObject {
     public var onVideoFrame: ((CGImage, Double) -> Void)?
     /// Low-latency audio PCM hook (48 kHz stereo interleaved Float32, called on decoder/radio thread).
     public var onAudioSamples: ((UnsafePointer<Float>, Int) -> Void)?
+    /// Live settings propagation hook (for DataDecoderEngine when active).
+    public var onSettingsApplied: ((ReceiverSettings) -> Void)?
 
     // Native handles
     private let sdrSource: OpaquePointer
@@ -362,7 +366,7 @@ public final class ReceiverEngine: ObservableObject {
     /// Allocates an RTL-SDR device for DataDecoderEngine.
     /// On 2+ dongles, grabs a free dongle without interrupting TV/Radio.
     /// On 1 dongle, cleanly stops foreground TV/Radio and hands over the dongle.
-    public func requestDeviceForData(preferBlogV4: Bool) -> (index: Int, label: String, isBlogV4: Bool, settings: ReceiverSettings)? {
+    public func requestDeviceForData(preferBlogV4: Bool) -> (index: Int, key: String, label: String, isBlogV4: Bool, settings: ReceiverSettings)? {
         let busyWithMain = busyDeviceIndices(excludingMain: false)
         var targetIdx = resolveDeviceIndex(
             preferredKey: preferBlogV4 ? settings.radioDeviceKey : "",
@@ -388,9 +392,10 @@ public final class ReceiverEngine: ObservableObject {
         guard let idx = targetIdx else { return nil }
         dataDeviceIndices.insert(idx)
         let dev = devices.first(where: { $0.index == idx })
+        let key = dev?.selectionKey ?? "idx:\(idx)"
         let label = dev?.displayLabel ?? "RTL-SDR #\(idx)"
         let isV4 = dev?.isBlogV4 ?? false
-        return (idx, label, isV4, settings)
+        return (idx, key, label, isV4, settings)
     }
 
     public func releaseDataDevice(index: Int) {
@@ -465,16 +470,34 @@ public final class ReceiverEngine: ObservableObject {
             refreshRadioProgramXml(force: true)
         }
         if rtlsdr_src_is_open(sdrSource) {
-            if settings.autoGain {
+            let rf = settings.rfProfile(forKey: activeDeviceKey)
+            if rf.autoGain {
                 rtlsdr_src_set_gain_auto(sdrSource, true)
             } else {
-                rtlsdr_src_set_gain_tenth_db(sdrSource, Int32(settings.manualGainTenthDb))
+                rtlsdr_src_set_gain_tenth_db(sdrSource, Int32(rf.manualGainTenthDb))
             }
-            rtlsdr_src_set_ppm(sdrSource, Int32(settings.ppmCorrection))
+            rtlsdr_src_set_ppm(sdrSource, Int32(rf.ppmCorrection))
+            refreshEffectiveGain()
             if biasTeeChanged {
                 rtlsdr_src_set_bias_tee(sdrSource, settings.biasTeeEnabled)
             }
         }
+        onSettingsApplied?(settings)
+    }
+
+    private func refreshEffectiveGain() {
+        guard rtlsdr_src_is_open(sdrSource) else {
+            activeEffectiveGainTenthDb = nil
+            return
+        }
+        let g = Int(rtlsdr_src_get_effective_gain_tenth_db(sdrSource))
+        activeEffectiveGainTenthDb = g >= 0 ? g : nil
+    }
+
+    public func updateRfProfile(_ profile: DeviceRfProfile, forKey key: String) {
+        var s = settings
+        s.setRfProfile(profile, forKey: key)
+        applySettings(s)
     }
 
     public func setVideoInterpMode(_ mode: Int) {
@@ -519,8 +542,10 @@ public final class ReceiverEngine: ObservableObject {
     private func closeMainDevice() {
         rtlsdr_src_close(sdrSource)
         activeDeviceIndex = nil
+        activeDeviceKey = ""
         activeDeviceLabel = ""
         activeDeviceIsBlogV4 = false
+        activeEffectiveGainTenthDb = nil
         currentDirectSamplingMode = 0
     }
 
@@ -557,6 +582,7 @@ public final class ReceiverEngine: ObservableObject {
         }
         currentDirectSamplingMode = 0
         activeDeviceIndex = targetIdx
+        activeDeviceKey = devices.first(where: { $0.index == targetIdx })?.selectionKey ?? "idx:\(targetIdx)"
         activeDeviceIsBlogV4 = rtlsdr_src_is_blog_v4(sdrSource)
         if let info = devices.first(where: { $0.index == targetIdx }) {
             activeDeviceLabel = info.displayLabel
@@ -568,12 +594,14 @@ public final class ReceiverEngine: ObservableObject {
         let gCount = Int(rtlsdr_src_get_gains(sdrSource, &gains, 64))
         supportedGainsTenthDb = gains.prefix(max(0, gCount)).map { Int($0) }
 
-        if settings.autoGain {
+        let rf = settings.rfProfile(forKey: activeDeviceKey)
+        if rf.autoGain {
             rtlsdr_src_set_gain_auto(sdrSource, true)
         } else {
-            rtlsdr_src_set_gain_tenth_db(sdrSource, Int32(settings.manualGainTenthDb))
+            rtlsdr_src_set_gain_tenth_db(sdrSource, Int32(rf.manualGainTenthDb))
         }
-        rtlsdr_src_set_ppm(sdrSource, Int32(settings.ppmCorrection))
+        rtlsdr_src_set_ppm(sdrSource, Int32(rf.ppmCorrection))
+        refreshEffectiveGain()
         if settings.biasTeeEnabled {
             rtlsdr_src_set_bias_tee(sdrSource, true)
         }
@@ -809,7 +837,8 @@ public final class ReceiverEngine: ObservableObject {
         }
 
         do {
-            try session.start(outputDirectory: settings.recordingDirectoryURL, settings: settings)
+            let devKey = devices.first(where: { $0.index == devIdx })?.selectionKey ?? "idx:\(devIdx)"
+            try session.start(outputDirectory: settings.recordingDirectoryURL, settings: settings, deviceKey: devKey)
             headlessSessions[session.id] = session
             headlessRecordings.append(session.currentInfo())
             if let resId = reservationId {
@@ -936,7 +965,8 @@ public final class ReceiverEngine: ObservableObject {
         }
 
         do {
-            try session.start(outputDirectory: settings.recordingDirectoryURL, settings: settings)
+            let devKey = dev?.selectionKey ?? "idx:\(devIdx)"
+            try session.start(outputDirectory: settings.recordingDirectoryURL, settings: settings, deviceKey: devKey)
             headlessRadioSessions[session.id] = session
             headlessRadioRecordings.append(session.currentInfo())
             if let resId = reservationId {

@@ -73,6 +73,7 @@ public enum AdsbParser {
         case 19:
             // Airborne Velocity
             let subtype = me[0] & 0x07
+            guard (1...4).contains(subtype) else { break }
             if subtype == 1 || subtype == 2 {
                 let ewSign = (me[1] >> 2) & 1
                 let ewRaw = ((Int(me[1] & 0x03) << 8) | Int(me[2])) - 1
@@ -83,15 +84,29 @@ public enum AdsbParser {
                     let vx = Double(ewSign == 1 ? -ewRaw : ewRaw) * scale
                     let vy = Double(nsSign == 1 ? -nsRaw : nsRaw) * scale
                     ac.speedKt = hypot(vx, vy)
-                    var hdg = atan2(vx, vy) * 180.0 / .pi
-                    if hdg < 0 { hdg += 360.0 }
-                    ac.headingDeg = hdg
+                    if ewRaw > 0 || nsRaw > 0 {
+                        var hdg = atan2(vx, vy) * 180.0 / .pi
+                        if hdg < 0 { hdg += 360.0 }
+                        ac.headingDeg = hdg
+                    }
                 }
-                let vrSign = (me[4] >> 3) & 1
-                let vrRaw = ((Int(me[4] & 0x07) << 6) | Int((me[5] >> 2) & 0x3F)) - 1
-                if vrRaw >= 0 {
-                    ac.verticalRateFpm = (vrSign == 1 ? -1 : 1) * vrRaw * 64
+            } else {
+                // Subtype 3/4: Airspeed + magnetic heading
+                let hdgAvail = (me[1] >> 2) & 1
+                if hdgAvail == 1 {
+                    let hdgRaw = (Int(me[1] & 0x03) << 8) | Int(me[2])
+                    ac.headingDeg = Double(hdgRaw) * 360.0 / 1024.0
                 }
+                let asRaw = ((Int(me[3] & 0x7F) << 3) | Int((me[4] >> 5) & 0x07)) - 1
+                if asRaw >= 0 {
+                    let scale = (subtype == 4) ? 4.0 : 1.0
+                    ac.speedKt = Double(asRaw) * scale
+                }
+            }
+            let vrSign = (me[4] >> 3) & 1
+            let vrRaw = ((Int(me[4] & 0x07) << 6) | Int((me[5] >> 2) & 0x3F)) - 1
+            if vrRaw >= 0 {
+                ac.verticalRateFpm = (vrSign == 1 ? -1 : 1) * vrRaw * 64
             }
 
         default:

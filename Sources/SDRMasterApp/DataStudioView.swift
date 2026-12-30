@@ -248,7 +248,24 @@ struct DataStudioView: View {
                     audioEngine.reset()
                     dataEngine.setMonitorAudio(true)
                 }
-            }
+            },
+            rfControl: {
+                let targetKey = !dataEngine.activeDeviceKey.isEmpty
+                    ? dataEngine.activeDeviceKey
+                    : (engine.devices.first?.selectionKey ?? "")
+                let label = !dataEngine.activeDeviceLabel.isEmpty
+                    ? dataEngine.activeDeviceLabel
+                    : (engine.devices.first(where: { $0.selectionKey == targetKey })?.displayLabel ?? "未接続")
+                return TopBarRfControl(
+                    deviceKey: targetKey,
+                    deviceLabel: label,
+                    refFreqHz: dataEngine.currentRefFreqHz,
+                    isRunning: dataEngine.isRunning,
+                    effectiveGainTenthDb: dataEngine.activeEffectiveGainTenthDb,
+                    profile: engine.settings.rfProfile(forKey: targetKey),
+                    onUpdateProfile: { engine.updateRfProfile($0, forKey: targetKey) }
+                )
+            }()
         )
     }
 
@@ -364,17 +381,20 @@ struct DataStudioView: View {
         let targets: [RadarTarget] = dataEngine.adsbAircraft.compactMap { ac in
             guard let lat = ac.latitude, let lon = ac.longitude else { return nil }
             let ident = AviationLookup.resolveAdsb(icaoHex: ac.icaoHex, callsign: ac.callsign)
-            let baseLabel = ac.callsign.isEmpty ? ac.icaoHex : ac.callsign
+            let callsign = ac.callsign.trimmingCharacters(in: .whitespaces)
+            let baseLabel = callsign.isEmpty ? ac.icaoHex : callsign
             let flagged = ident.flag.isEmpty ? baseLabel : "\(ident.flag) \(baseLabel)"
             let sub = ac.altitudeFt.map { "\($0)ft" } ?? ""
+            let fullLabel = [flagged, sub].filter { !$0.isEmpty }.joined(separator: " ")
             let hidden = [ident.flag, sub].filter { !$0.isEmpty }.joined(separator: " ")
             return RadarTarget(
                 id: ac.icaoHex,
                 lat: lat,
                 lon: lon,
-                label: "\(flagged) \(sub)",
+                label: fullLabel,
                 hiddenLabel: hidden,
-                color: Self.neonGreen
+                color: Self.neonGreen,
+                headingDeg: ac.headingDeg
             )
         }
         let center = radarCenter(for: targets)
@@ -1328,49 +1348,6 @@ struct DataStudioView: View {
                 Spacer()
             }
 
-            HStack(spacing: 10) {
-                Toggle("RF AGC", isOn: Binding(
-                    get: { engine.settings.autoGain },
-                    set: { autoOn in
-                        var s = engine.settings
-                        s.autoGain = autoOn
-                        engine.applySettings(s)
-                        dataEngine.applyLiveGain(auto: autoOn, tenthDb: s.manualGainTenthDb)
-                    }
-                ))
-                .toggleStyle(.checkbox)
-                .controlSize(.small)
-
-                if !engine.settings.autoGain {
-                    Text("ゲイン")
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
-                    Slider(
-                        value: Binding(
-                            get: { Double(engine.settings.manualGainTenthDb) / 10.0 },
-                            set: { db in
-                                let tenth = Int((db * 10.0).rounded())
-                                var s = engine.settings
-                                s.manualGainTenthDb = tenth
-                                engine.applySettings(s)
-                                dataEngine.applyLiveGain(auto: false, tenthDb: tenth)
-                            }
-                        ),
-                        in: 0.0...49.6,
-                        step: 1.0
-                    )
-                    .frame(maxWidth: 180)
-                    Text(String(format: "%.1f dB", Double(engine.settings.manualGainTenthDb) / 10.0))
-                        .font(.caption2.monospacedDigit())
-                        .frame(width: 52, alignment: .trailing)
-                }
-
-                Text("※ 弱信号時は RF AGC OFF＋手動ゲイン調整（Blog V4: 30–45 dB目安）推奨")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Spacer()
-            }
-
             HStack(spacing: 12) {
                 ProgressView(value: Double(dataEngine.ft8Status.slotProgress))
                     .frame(width: 180)
@@ -1450,6 +1427,54 @@ struct DataStudioView: View {
                     Spacer()
                 }
                 .frame(width: 145)
+            }
+
+            GroupBox {
+                VStack(spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text("RF スペクトラム / ウォーターフォール（クリックで +1.5 kHz に同調）")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                        Picker("スパン", selection: Binding(
+                            get: { dataEngine.ft8RfSpanHz },
+                            set: { dataEngine.updateFt8RfSpan($0) }
+                        )) {
+                            Text("24 kHz").tag(Float(24_000))
+                            Text("50 kHz").tag(Float(50_000))
+                            Text("100 kHz").tag(Float(100_000))
+                        }
+                        .pickerStyle(.menu)
+                        .frame(width: 96)
+                        .controlSize(.small)
+                        Picker("表示", selection: $dataEngine.rfDisplayMode) {
+                            ForEach(RfDisplayMode.allCases) { m in
+                                Text(m.displayName).tag(m)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 220)
+                        .controlSize(.small)
+                        Button("CLEAR") { dataEngine.clearDataWaterfall() }
+                            .controlSize(.small)
+                            .disabled(dataEngine.dataWaterfallImage == nil && dataEngine.spectrum.allSatisfy { $0 <= -89.5 })
+                    }
+
+                    RfStackedAnalyzerView(
+                        displayMode: dataEngine.rfDisplayMode,
+                        bins: dataEngine.spectrum,
+                        waterfallImage: dataEngine.dataWaterfallImage,
+                        displayCenterHz: dataEngine.dataRfDisplayCenterHz,
+                        tunedFreqHz: dataEngine.dataRfTunedFreqHz,
+                        spanHz: dataEngine.dataRfSpanHz
+                    ) { clickedHz in
+                        let dialTarget = clickedHz > 1_500 ? (clickedHz - 1_500) : clickedHz
+                        let delta = Int(Int64(dialTarget) - Int64(dataEngine.ft8FreqHz))
+                        dataEngine.nudgeFt8Freq(deltaHz: delta)
+                        ui.ft8FreqText = String(format: "%.3f", Double(dataEngine.ft8FreqHz) / 1_000_000.0)
+                    }
+                }
             }
 
             GroupBox {

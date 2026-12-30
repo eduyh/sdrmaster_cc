@@ -240,7 +240,26 @@ struct RadioView: View {
             muteHelp: "ミュート切替 (⌘M)",
             onToggleMute: {
                 ui.isMuted.toggle()
-            }
+            },
+            rfControl: {
+                let targetKey = !engine.activeDeviceKey.isEmpty
+                    ? engine.activeDeviceKey
+                    : (!engine.settings.radioDeviceKey.isEmpty
+                        ? engine.settings.radioDeviceKey
+                        : (engine.devices.first?.selectionKey ?? ""))
+                let label = !engine.activeDeviceLabel.isEmpty
+                    ? engine.activeDeviceLabel
+                    : (engine.devices.first(where: { $0.selectionKey == targetKey })?.displayLabel ?? "未接続")
+                return TopBarRfControl(
+                    deviceKey: targetKey,
+                    deviceLabel: label,
+                    refFreqHz: engine.radioFrequencyHz,
+                    isRunning: engine.radioIsPlaying,
+                    effectiveGainTenthDb: engine.activeEffectiveGainTenthDb,
+                    profile: engine.settings.rfProfile(forKey: targetKey),
+                    onUpdateProfile: { engine.updateRfProfile($0, forKey: targetKey) }
+                )
+            }()
         )
     }
 

@@ -48,6 +48,7 @@ struct RtlSdrSource {
     int direct_sampling_mode = 0;
     bool gain_auto = true;
     int manual_gain_tenth_db = 0;
+    int effective_gain_tenth_db = -1;
     uint32_t sample_rate_hz = 2048000;
 
     static void async_callback(unsigned char *buf, uint32_t len, void *ctx) {
@@ -118,12 +119,17 @@ static int snap_tuner_gain(rtlsdr_dev_t *dev, int target_tenth_db) {
 static int apply_gain_locked(RtlSdrSource *src) {
     if (!src || !src->dev) return -1;
     if (src->gain_auto) {
+        src->effective_gain_tenth_db = -1;
         return rtlsdr_set_tuner_gain_mode(src->dev, 0);
     }
     int r = rtlsdr_set_tuner_gain_mode(src->dev, 1);
     if (r < 0) return r;
     int snapped = snap_tuner_gain(src->dev, src->manual_gain_tenth_db);
-    return rtlsdr_set_tuner_gain(src->dev, snapped);
+    r = rtlsdr_set_tuner_gain(src->dev, snapped);
+    if (r == 0) {
+        src->effective_gain_tenth_db = snapped;
+    }
+    return r;
 }
 
 int rtlsdr_src_open(RtlSdrSource *src, int device_index) {
@@ -140,6 +146,7 @@ int rtlsdr_src_open(RtlSdrSource *src, int device_index) {
     src->direct_sampling_mode = 0;
     src->gain_auto = true;
     src->manual_gain_tenth_db = 0;
+    src->effective_gain_tenth_db = -1;
     src->sample_rate_hz = 2048000;
 
     rtlsdr_set_sample_rate(src->dev, src->sample_rate_hz);
@@ -165,6 +172,7 @@ void rtlsdr_src_close(RtlSdrSource *src) {
     src->direct_sampling_mode = 0;
     src->gain_auto = true;
     src->manual_gain_tenth_db = 0;
+    src->effective_gain_tenth_db = -1;
     src->sample_rate_hz = 2048000;
 }
 
@@ -213,6 +221,13 @@ int rtlsdr_src_set_gain_tenth_db(RtlSdrSource *src, int gain_tenth_db) {
     src->gain_auto = false;
     src->manual_gain_tenth_db = gain_tenth_db;
     return apply_gain_locked(src);
+}
+
+int rtlsdr_src_get_effective_gain_tenth_db(RtlSdrSource *src) {
+    if (!src) return -1;
+    std::lock_guard<std::mutex> lock(src->mutex);
+    if (!src->dev || src->gain_auto) return -1;
+    return src->effective_gain_tenth_db;
 }
 
 int rtlsdr_src_get_gains(RtlSdrSource *src, int *out_gains_tenth_db, int max_gains) {

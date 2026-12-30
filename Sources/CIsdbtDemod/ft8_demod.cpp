@@ -36,14 +36,14 @@ constexpr int MAX_TIME_STEPS = 390;      // 15.6 seconds @ 40 ms/step
 constexpr int MAX_AUDIO_SAMPLES = MAX_TIME_STEPS * HOP_SAMPLES; // 99840 samples
 constexpr int WF_BINS = 256;             // 200 .. 3000 Hz
 
-// Rational 48000 -> 6400 Hz resampler (x2 upsample -> 96 kHz, 75-tap Blackman LPF @ 3050 Hz, /15)
+// Rational 48000 -> 6400 Hz resampler (x2 upsample -> 96 kHz, 151-tap Blackman LPF @ 3100 Hz, /15)
 class Resampler48to6k4 {
 public:
     Resampler48to6k4() {
-        constexpr int TAPS = 75;
+        constexpr int TAPS = 151;
         coeffs_.assign(TAPS, 0.0f);
         hist_.assign(TAPS, 0.0f);
-        double fc = 3050.0 / 96000.0;
+        double fc = 3100.0 / 96000.0;
         int mid = (TAPS - 1) / 2;
         double sum = 0.0;
         for (int i = 0; i < TAPS; ++i) {

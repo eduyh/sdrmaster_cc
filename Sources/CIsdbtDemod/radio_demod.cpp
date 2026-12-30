@@ -195,22 +195,25 @@ struct RadioDemodContext {
         // Keep stage1 wide so 1024-pt RF waterfall always shows the full +/- 128 kHz span
         stage1_lpf.design_lowpass(63, 115000.0, in_fs);
         double ch_cut = 110000.0;
+        int ch_taps = 63;
         if (mod == RADIO_MOD_AM) {
             ch_cut = std::clamp<double>(bandwidth_hz, 2400.0, 12000.0);
         } else if (mod == RADIO_MOD_USB || mod == RADIO_MOD_LSB) {
-            ch_cut = std::clamp<double>(bandwidth_hz * 1.2, 3200.0, 16000.0);
+            ch_cut = std::clamp<double>(bandwidth_hz * 1.6, 4800.0, 16000.0);
+            ch_taps = 95;
         } else if (mod == RADIO_MOD_NFM) {
             ch_cut = std::clamp<double>(bandwidth_hz * 0.6, 5000.0, 12500.0);
         }
-        ch_lpf.design_lowpass(63, ch_cut, INTERM_FS);
+        ch_lpf.design_lowpass(ch_taps, ch_cut, INTERM_FS);
         lpr_lpf.design_lowpass(47, 15000.0, INTERM_FS);
         lmr_lpf.design_lowpass(47, 15000.0, INTERM_FS);
         double am_cut = std::clamp<double>(bandwidth_hz, 2400.0, 12000.0);
         am_lpf.design_lowpass(47, am_cut, INTERM_FS);
         nfm_audio_lpf.design_lowpass(47, 3200.0, INTERM_FS);
         ssb_stage2_lpf.design_lowpass(47, 16000.0, INTERM_FS);
-        double ssb_half_bw = (bandwidth_hz >= 2800.0f) ? 1350.0 : std::clamp<double>(bandwidth_hz * 0.5, 900.0, 1600.0);
-        ssb_filt.design_lowpass(127, ssb_half_bw, AUDIO_FS);
+        double ssb_half_bw = (bandwidth_hz >= 2800.0f) ? 1450.0 : std::clamp<double>(bandwidth_hz * 0.5, 900.0, 1600.0);
+        int ssb_taps = (bandwidth_hz >= 2800.0f) ? 191 : 127;
+        ssb_filt.design_lowpass(ssb_taps, ssb_half_bw, AUDIO_FS);
         resample_step = INTERM_FS / AUDIO_FS;
     }
 

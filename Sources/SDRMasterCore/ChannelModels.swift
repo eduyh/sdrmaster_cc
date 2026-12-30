@@ -122,6 +122,18 @@ public struct DemodTelemetry: Equatable, Sendable {
     }
 }
 
+public struct DeviceRfProfile: Codable, Equatable, Sendable {
+    public var autoGain: Bool
+    public var manualGainTenthDb: Int
+    public var ppmCorrection: Int
+
+    public init(autoGain: Bool = true, manualGainTenthDb: Int = 179, ppmCorrection: Int = 0) {
+        self.autoGain = autoGain
+        self.manualGainTenthDb = manualGainTenthDb
+        self.ppmCorrection = ppmCorrection
+    }
+}
+
 public struct ReceiverSettings: Codable, Equatable, Sendable {
     public var selectedDeviceIndex: Int = 0
     public var selectedDeviceKey: String = ""
@@ -131,6 +143,7 @@ public struct ReceiverSettings: Codable, Equatable, Sendable {
     public var autoGain: Bool = true
     public var manualGainTenthDb: Int = 179 // 17.9 dB (recommended for FC0013)
     public var ppmCorrection: Int = 0
+    public var perDeviceRfProfiles: [String: DeviceRfProfile] = [:]
     public var recordingFormat: RecordingFormat = .mp4
     public var recordingDirectoryPath: String = TsRecorder.defaultDirectory.path
     public var exportSubtitleSrt: Bool = true
@@ -170,6 +183,7 @@ public struct ReceiverSettings: Codable, Equatable, Sendable {
         autoGain = try c.decodeIfPresent(Bool.self, forKey: .autoGain) ?? true
         manualGainTenthDb = try c.decodeIfPresent(Int.self, forKey: .manualGainTenthDb) ?? 179
         ppmCorrection = try c.decodeIfPresent(Int.self, forKey: .ppmCorrection) ?? 0
+        perDeviceRfProfiles = try c.decodeIfPresent([String: DeviceRfProfile].self, forKey: .perDeviceRfProfiles) ?? [:]
         recordingFormat = try c.decodeIfPresent(RecordingFormat.self, forKey: .recordingFormat) ?? .mp4
         recordingDirectoryPath = try c.decodeIfPresent(String.self, forKey: .recordingDirectoryPath) ?? TsRecorder.defaultDirectory.path
         exportSubtitleSrt = try c.decodeIfPresent(Bool.self, forKey: .exportSubtitleSrt) ?? true
@@ -195,6 +209,40 @@ public struct ReceiverSettings: Codable, Equatable, Sendable {
 
     public var recordingDirectoryURL: URL {
         URL(fileURLWithPath: recordingDirectoryPath, isDirectory: true)
+    }
+
+    public func rfProfile(forKey key: String) -> DeviceRfProfile {
+        if !key.isEmpty {
+            if let exact = perDeviceRfProfiles[key] {
+                return exact
+            }
+            if key.hasPrefix("sn:") {
+                let prefix = String(key.prefix(while: { $0 != "#" })) + "#"
+                if let match = perDeviceRfProfiles.first(where: { $0.key.hasPrefix(prefix) }) {
+                    return match.value
+                }
+            }
+        }
+        return DeviceRfProfile(
+            autoGain: autoGain,
+            manualGainTenthDb: manualGainTenthDb,
+            ppmCorrection: ppmCorrection
+        )
+    }
+
+    public mutating func setRfProfile(_ profile: DeviceRfProfile, forKey key: String) {
+        let clamped = DeviceRfProfile(
+            autoGain: profile.autoGain,
+            manualGainTenthDb: min(max(profile.manualGainTenthDb, 0), 496),
+            ppmCorrection: min(max(profile.ppmCorrection, -150), 150)
+        )
+        if !key.isEmpty {
+            perDeviceRfProfiles[key] = clamped
+        } else {
+            autoGain = clamped.autoGain
+            manualGainTenthDb = clamped.manualGainTenthDb
+            ppmCorrection = clamped.ppmCorrection
+        }
     }
 
     private static let key = "com.sdrmaster.settings.v1"

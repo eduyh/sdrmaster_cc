@@ -102,6 +102,17 @@ struct SettingsView: View {
                     }
                 }
 
+                Text("※ 上記は既定値です。接続中ドングルごとの RF ゲイン / PPM 補正は画面上部バーの「RF/PPM」ボタンからライブ調整でき、ドングル別に保存されます。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
+                if !ui.draft.perDeviceRfProfiles.isEmpty {
+                    Button("ドングル別 RF/PPM 設定を初期化 (\(ui.draft.perDeviceRfProfiles.count)台)") {
+                        ui.draft.perDeviceRfProfiles.removeAll()
+                    }
+                    .controlSize(.small)
+                }
+
                 Toggle("I/Q スペクトル反転（互換モード）", isOn: $ui.draft.invertIQ)
             }
 

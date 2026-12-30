@@ -108,6 +108,7 @@ struct RadarTarget: Identifiable {
     let hiddenLabel: String
     let color: Color
     let isRelayed: Bool
+    let headingDeg: Double?
 
     init(
         id: String,
@@ -116,7 +117,8 @@ struct RadarTarget: Identifiable {
         label: String,
         hiddenLabel: String = "",
         color: Color,
-        isRelayed: Bool = false
+        isRelayed: Bool = false,
+        headingDeg: Double? = nil
     ) {
         self.id = id
         self.lat = lat
@@ -125,6 +127,7 @@ struct RadarTarget: Identifiable {
         self.hiddenLabel = hiddenLabel
         self.color = color
         self.isRelayed = isRelayed
+        self.headingDeg = headingDeg
     }
 }
 
@@ -478,6 +481,35 @@ struct RadarCanvas: View {
         return (bestKm, max(28, min(130, bestW)))
     }
 
+    static func headingTrianglePath(
+        at center: CGPoint,
+        headingDeg: Double,
+        tipLength: CGFloat,
+        tailLength: CGFloat,
+        halfWidth: CGFloat
+    ) -> Path {
+        let rad = headingDeg * .pi / 180.0
+        let fx = CGFloat(sin(rad))
+        let fy = CGFloat(-cos(rad))
+        let rx = CGFloat(cos(rad))
+        let ry = CGFloat(sin(rad))
+        let tip = CGPoint(x: center.x + fx * tipLength, y: center.y + fy * tipLength)
+        let rearRight = CGPoint(
+            x: center.x - fx * tailLength + rx * halfWidth,
+            y: center.y - fy * tailLength + ry * halfWidth
+        )
+        let rearLeft = CGPoint(
+            x: center.x - fx * tailLength - rx * halfWidth,
+            y: center.y - fy * tailLength - ry * halfWidth
+        )
+        var path = Path()
+        path.move(to: tip)
+        path.addLine(to: rearRight)
+        path.addLine(to: rearLeft)
+        path.closeSubpath()
+        return path
+    }
+
     var body: some View {
         Canvas { ctx, size in
             let fullRect = CGRect(origin: .zero, size: size)
@@ -647,6 +679,28 @@ struct RadarCanvas: View {
                     if !drawnLabel.isEmpty {
                         ctx.draw(Text(drawnLabel).font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(red: 0.92, green: 0.84, blue: 1.0)),
                                  at: CGPoint(x: pt.x + 8, y: pt.y - 8), anchor: .leading)
+                    }
+                } else if let heading = t.headingDeg, heading.isFinite {
+                    let glowTri = Self.headingTrianglePath(
+                        at: pt,
+                        headingDeg: heading,
+                        tipLength: 9.5,
+                        tailLength: 6.5,
+                        halfWidth: 6.2
+                    )
+                    ctx.fill(glowTri, with: .color(t.color.opacity(0.28)))
+                    let tri = Self.headingTrianglePath(
+                        at: pt,
+                        headingDeg: heading,
+                        tipLength: 7.0,
+                        tailLength: 5.0,
+                        halfWidth: 4.5
+                    )
+                    ctx.fill(tri, with: .color(t.color))
+                    ctx.stroke(tri, with: .color(Color.black.opacity(0.55)), lineWidth: 0.8)
+                    if !drawnLabel.isEmpty {
+                        ctx.draw(Text(drawnLabel).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white),
+                                 at: CGPoint(x: pt.x + 9, y: pt.y - 8), anchor: .leading)
                     }
                 } else {
                     let glow = CGRect(x: pt.x - 6.5, y: pt.y - 6.5, width: 13, height: 13)
